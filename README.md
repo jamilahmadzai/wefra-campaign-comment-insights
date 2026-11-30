@@ -1,6 +1,6 @@
 # Campaign Comment Insights
 
-The pipeline uses Gemini 3.1 Flash-Lite to classify campaign comments and saves the results in SQLite. Any possible side effect takes priority and is flagged for human review. The dashboard and CSV export are pending. [Classification prompt](prompts/classify_comment.txt)
+The pipeline uses Gemini 3.1 Flash-Lite to classify campaign comments and saves the results in SQLite. Any possible side effect takes priority and is flagged for human review. The dashboard is pending. [Classification prompt](prompts/classify_comment.txt)
 
 ## Set up and run
 
@@ -14,7 +14,7 @@ python3 main.py data/delivery_2
 python3 main.py data/delivery_2
 ```
 
-Each validated classification is saved immediately, so interrupted runs resume at the remaining nonblank comments.
+Interrupted runs resume from saved decisions. Each successful run writes `output/classified_comments.csv` beside the database, with one row per comment ordered by ID. Review flags are `true` or `false`.
 
 ## Database
 
@@ -31,7 +31,7 @@ Solid lines are foreign keys. The dotted line matches products to reactions by i
 ## Cleaning decisions
 
 - **Duplicates and edits.** Keep one row per ID. The latest `edited_at` wins regardless of row order. Ambiguous conflicts stop the import. Text edits trigger reclassification, while likes-only edits preserve labels. Delivery 2 added 434 comments, edited 30 and repeated 39 unchanged (3,464 total).
-- **Text.** Trim outer whitespace, decode HTML entities and repair reversible encoding errors to preserve wording and emoji. Keep all 20 blank comments for accurate counts and leave their labels empty.
+- **Text.** Trim outer whitespace, decode HTML entities and repair reversible encoding errors to preserve wording and emoji. The 20 blank comments keep their IDs in SQLite and the CSV, with all four classification fields empty.
 - **Names.** Normalize platform aliases (`IG` → `Instagram`) for grouping. Strip ingredient strengths but keep salt names to match the correct substance.
 - **Numbers and dates.** Parse German thousands separators and store budgets in integer cents for exact amounts. Missing impressions stay unknown. Use ISO dates and UTC for timestamps with known offsets. Keep local times when the timezone is unknown.
 

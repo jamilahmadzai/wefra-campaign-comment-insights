@@ -161,8 +161,15 @@ class ClassificationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT unresolved_post_id FROM comments WHERE comment_id='new'").fetchone(),
                              ("missing",))
             before_replay = list(db.iterdump())
+        exported = self.db.parent / "output" / "classified_comments.csv"
+        with exported.open(encoding="utf-8", newline="") as file:
+            rows = list(csv.DictReader(file))
+        self.assertEqual(len(rows), len(final))
+        self.assertEqual({row["comment_id"] for row in rows if row["side_effect_flag"] == "true"}, {"new", "edit"})
+        before_csv = exported.read_bytes()
 
         replay = run_cli(second, {**os.environ, "GEMINI_API_KEY": ""})
         self.assertEqual(replay, {"saved": 0, "already_classified": 4, "blank": 1, "llm_calls": 0})
+        self.assertEqual(exported.read_bytes(), before_csv)
         with open_database(self.db) as db:
             self.assertEqual(list(db.iterdump()), before_replay)
