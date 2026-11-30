@@ -107,6 +107,18 @@ sqlite3 -readonly -header -column campaign.sqlite3 \
 
 A valid empty result or openFDA’s specific `404 No matches found!` response stores zero rows for that ingredient. The next delivery checks it again. A connection error, other API error or malformed response exits the command with an error and preserves the previous rankings for every ingredient. The CSV import has already committed, so the same command can be retried.
 
+## Check the classification prompt
+
+The [classification prompt](prompts/classify_comment.txt) gives possible side effects priority for human review. The [live check](tests/check_classification_prompt.py) sends eight synthetic comments to Gemini 3.1 Flash-Lite, one at a time. It compares each response with the topic, sentiment and review flag chosen before testing. The script prints the model’s reason so a reviewer can check it against the original comment.
+
+With `GEMINI_API_KEY` set in your environment, run this from the repository root. The check uses Python’s standard library and runs independently of the delivery database.
+
+```sh
+python3 tests/check_classification_prompt.py
+```
+
+On 30 November 2026, all eight examples matched. The model flagged uncertain hand tremors, grogginess despite a benefit, burning skin despite a denial of rash, and a question about feeling faint. The four controls covered relief with an explicit denial, a denial alone, stock availability and dose timing. Each flagged reason quoted the relevant wording from the comment.
+
 ## Create the SQLite database
 
 Run these commands from the repository root. Python 3 with SQLite 3.37 or later is sufficient for this step. The first command shows the SQLite version used by Python. The second reads the table definitions in `schema.sql` and creates a local database.
