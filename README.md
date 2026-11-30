@@ -13,7 +13,7 @@ On the first run the database is empty. Running the command again preserves its 
 
 ## Inspect the schema
 
-Use the SQLite command-line shell to list the seven tables, inspect the definition of a comment, and see which table its post ID references.
+Use the SQLite command-line shell to list the five tables, inspect the definition of a comment, and see which table its post ID references.
 
 ```sh
 sqlite3 -readonly campaign.sqlite3 ".tables"
@@ -21,17 +21,17 @@ sqlite3 -readonly campaign.sqlite3 ".schema comments"
 sqlite3 -readonly -header -column campaign.sqlite3 "PRAGMA foreign_key_list(comments);"
 ```
 
-A product can have several campaigns, a campaign can have several posts, and a post can have several comments. A comment can have one current classification. Products with the same active ingredient share one set of openFDA reaction counts.
+A product can have several campaigns, a campaign can have several posts, and a post can have several comments. Each comment holds its own topic, sentiment, side-effect flag and reason. All four fields are empty until classification succeeds. Changing the comment text clears its old classification. An unchanged text or a change to likes alone preserves the result.
 
 ```mermaid
 erDiagram
-    INGREDIENTS |o--o{ PRODUCTS : "is an ingredient in"
-    INGREDIENTS ||--o{ INGREDIENT_REACTIONS : "has reported reactions"
+    PRODUCTS }o..o{ INGREDIENT_REACTIONS : "matches by active ingredient"
     PRODUCTS |o--o{ CAMPAIGNS : "is promoted by"
     CAMPAIGNS |o--o{ POSTS : contains
     POSTS |o--o{ COMMENTS : receives
-    COMMENTS ||--o| CLASSIFICATIONS : "has a current result"
 ```
+
+The dotted line represents a lookup by the cleaned ingredient name. For example, products containing hydrocortisone can all use the same hydrocortisone reaction counts. The solid lines show foreign keys between the four CSV tables.
 
 A comment whose post is missing keeps the supplied ID in `unresolved_post_id`. Its `post_id` stays empty until that post is available. This keeps the comment available for review and lets SQLite enforce the foreign key on resolved links.
 

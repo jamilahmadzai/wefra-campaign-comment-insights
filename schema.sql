@@ -1,18 +1,11 @@
 BEGIN;
 
--- Products with the same ingredient share one set of openFDA results.
-CREATE TABLE IF NOT EXISTS ingredients (
-    active_ingredient TEXT PRIMARY KEY COLLATE NOCASE,
-    openfda_query_url TEXT,
-    openfda_fetched_at TEXT
-) STRICT;
-
 CREATE TABLE IF NOT EXISTS products (
     product_id TEXT PRIMARY KEY,
     product_name TEXT,
     category TEXT,
     form TEXT,
-    active_ingredient TEXT COLLATE NOCASE REFERENCES ingredients(active_ingredient),
+    active_ingredient TEXT COLLATE NOCASE,
     launch_date TEXT
 ) STRICT;
 
@@ -50,24 +43,34 @@ CREATE TABLE IF NOT EXISTS comments (
     edited_at TEXT,
     comment_text TEXT NOT NULL,
     likes INTEGER CHECK (likes >= 0),
-    CHECK (post_id IS NULL OR unresolved_post_id IS NULL)
-) STRICT;
-
--- One current classification per comment. The hash identifies the text the LLM saw.
-CREATE TABLE IF NOT EXISTS classifications (
-    comment_id TEXT PRIMARY KEY REFERENCES comments(comment_id),
-    text_hash TEXT NOT NULL,
-    topic TEXT NOT NULL CHECK (topic IN (
+    topic TEXT CHECK (topic IN (
         'effect', 'side_effect', 'price_availability', 'usage_question', 'other', 'spam'
     )),
-    sentiment TEXT NOT NULL CHECK (sentiment IN ('positive', 'neutral', 'negative')),
-    side_effect_flag INTEGER NOT NULL CHECK (side_effect_flag IN (0, 1)),
-    reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
-    CHECK (side_effect_flag = (topic = 'side_effect'))
+    sentiment TEXT CHECK (sentiment IN ('positive', 'neutral', 'negative')),
+    side_effect_flag INTEGER CHECK (side_effect_flag IN (0, 1)),
+    reason TEXT CHECK (length(trim(reason)) > 0),
+    CHECK (post_id IS NULL OR unresolved_post_id IS NULL),
+    CHECK (side_effect_flag = (topic = 'side_effect')),
+    -- A comment can await classification or have one complete result.
+    CHECK (
+        (topic IS NULL AND sentiment IS NULL AND side_effect_flag IS NULL AND reason IS NULL)
+        OR
+        (topic IS NOT NULL AND sentiment IS NOT NULL AND side_effect_flag IS NOT NULL AND reason IS NOT NULL)
+    )
 ) STRICT;
 
+-- After a text edit, the old decision no longer describes the current comment.
+CREATE TRIGGER IF NOT EXISTS clear_classification_after_text_edit
+AFTER UPDATE OF comment_text ON comments
+WHEN OLD.comment_text <> NEW.comment_text AND NEW.topic IS NOT NULL
+BEGIN
+    UPDATE comments
+    SET topic = NULL, sentiment = NULL, side_effect_flag = NULL, reason = NULL
+    WHERE comment_id = NEW.comment_id;
+END;
+
 CREATE TABLE IF NOT EXISTS ingredient_reactions (
-    active_ingredient TEXT COLLATE NOCASE REFERENCES ingredients(active_ingredient),
+    active_ingredient TEXT COLLATE NOCASE,
     reaction TEXT COLLATE NOCASE,
     report_count INTEGER NOT NULL CHECK (report_count >= 0),
     PRIMARY KEY (active_ingredient, reaction)

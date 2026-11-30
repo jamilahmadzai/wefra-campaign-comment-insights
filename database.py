@@ -19,6 +19,11 @@ def initialize_database(path):
     """Create missing tables and indexes while preserving existing records."""
     schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
     with open_database(path) as connection:
+        previous_layout = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'classifications'"
+        ).fetchone()
+        if previous_layout:
+            raise ValueError("This file uses the earlier case schema. Choose a new database filename.")
         connection.executescript(schema)
 
 
