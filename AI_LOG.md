@@ -4,6 +4,6 @@ I used Codex to inspect the CSVs and draft the SQLite schema, the Python initial
 
 ## Simplifying the first schema
 
-Codex initially proposed seven tables. While reviewing the diagram, I asked which tables the assignment actually required. The ingredient name was already available on each product, and each comment needed only one current classification.
+Codex initially proposed seven tables. When I compared the diagram with WEFRA’s brief, I noticed that each product already had an active ingredient and each comment needed only one current classification. I chose to keep the ingredient name on the product and store the AI labels and reason directly on the comment. That left five tables in total, one for each of the four CSV exports and one for openFDA reaction counts.
 
-We reduced the schema to the four export tables and one table for openFDA reaction counts. To check the change, we gave two sample products the same ingredient and verified that both matched the same reaction row. We also changed a classified comment’s text and confirmed that its old labels cleared. An edit to its like count kept the labels.
+To check the change, we gave two sample products the same ingredient and verified that both matched the same reaction row. We also changed a classified comment’s text and confirmed that its old labels cleared. An edit to its like count kept the labels.
