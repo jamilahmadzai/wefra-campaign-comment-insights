@@ -3,6 +3,8 @@
 import argparse
 import csv
 import sqlite3
+from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 from cleaning import clean_row
@@ -19,21 +21,44 @@ FIELDS = {
 PARENTS = {"campaigns": "products", "posts": "campaigns", "comments": "posts"}
 
 
-def insert_or_verify(db, table, key, row):
-    """Insert a new ID or verify that a previously imported source row is unchanged."""
+def latest_version(table, versions):
+    """Prefer the newest explicit comment edit. Reject conflicts that have no ordering."""
+    if len(versions) == 1:
+        return versions[0]
+    key = FIELDS[table][0]
+    if table == "comments":
+        dated = [row for row in versions if row["edited_at"] is not None]
+        if dated:
+            try:
+                latest = max(dated, key=lambda row: datetime.fromisoformat(row["edited_at"].replace("Z", "+00:00")))
+            except TypeError as exc:
+                raise ValueError(f"{dated[0][key]}: cannot order edits with and without a timezone") from exc
+            versions = [row for row in dated if row["edited_at"] == latest["edited_at"]]
+    first = versions[0]
+    if any(row != first for row in versions[1:]):
+        raise ValueError(f"{table}: conflicting rows for {key} {first[key]!r} without a distinct latest version")
+    return first
+
+
+def save_row(db, table, row):
+    key = FIELDS[table][0]
     columns = ", ".join(row)
-    values = tuple(row.values())
-    placeholders = ", ".join("?" for _ in values)
-    result = db.execute(
-        f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) ON CONFLICT ({key}) DO NOTHING",
-        values,
-    )
-    if result.rowcount:
-        return True
-    saved = db.execute(f"SELECT {columns} FROM {table} WHERE {key} = ?", (row[key],)).fetchone()
-    if saved != values:
-        raise ValueError(f"stored {key} differs from the initial delivery")
-    return False
+    result = db.execute(f"SELECT {columns} FROM {table} WHERE {key} = ?", (row[key],)).fetchone()
+    if result is None:
+        placeholders = ", ".join("?" for _ in row)
+        db.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(row.values()))
+        return "inserted"
+
+    saved = dict(zip(row, result))
+    if saved == row:
+        return "unchanged"
+    if latest_version(table, [saved, row]) is saved:
+        return "older"
+    # Write only changed source fields. SQLite clears the AI labels only for a text change.
+    changes = {name: value for name, value in row.items() if saved[name] != value}
+    assignments = ", ".join(f"{name} = ?" for name in changes)
+    db.execute(f"UPDATE {table} SET {assignments} WHERE {key} = ?", (*changes.values(), row[key]))
+    return "updated"
 
 
 def load_table(db, folder, table):
@@ -45,14 +70,14 @@ def load_table(db, folder, table):
         parent_key = FIELDS[parent][0]
         parent_ids = {row[0] for row in db.execute(f"SELECT {parent_key} FROM {parent}")}
 
-    seen = {}
-    inserted = unchanged = total = 0
+    versions = defaultdict(list)
+    counts = Counter()
     with path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source, strict=True)
         if sorted(reader.fieldnames or []) != sorted(fields):
             raise ValueError(f"{path.name}: expected the fields {', '.join(fields)}")
         for raw in reader:
-            total += 1
+            counts["csv_rows"] += 1
             try:
                 if None in raw or None in raw.values():
                     raise ValueError("row has a different number of fields than the header")
@@ -65,26 +90,36 @@ def load_table(db, folder, table):
                     if ref is not None and ref not in parent_ids:
                         row[parent_key] = None
                         row[f"unresolved_{parent_key}"] = ref
-                record_id = row[key]
-                if record_id in seen:
-                    if row != seen[record_id]:
-                        raise ValueError(f"conflicting versions of the same {key} in initial delivery")
-                    continue
-                seen[record_id] = row
-                if insert_or_verify(db, table, key, row):
-                    inserted += 1
-                else:
-                    unchanged += 1
-            except (ValueError, sqlite3.IntegrityError) as exc:
+                versions[row[key]].append(row)
+            except ValueError as exc:
                 raise ValueError(f"{path.name}, line {reader.line_num}: {exc}") from exc
-    return total, inserted, total - len(seen), unchanged
+    for candidates in versions.values():
+        counts[save_row(db, table, latest_version(table, candidates))] += 1
+    counts["extra_rows"] = counts["csv_rows"] - len(versions)
+    return counts
 
 
 def load_delivery(folder, database):
+    supplied = {table for table in FIELDS if (folder / f"{table}.csv").is_file()}
+    if not supplied:
+        raise ValueError(f"{folder}: no recognized delivery CSVs found")
     initialize_database(database)
     with open_database(database) as db:
         db.execute("BEGIN IMMEDIATE")
-        return {table: load_table(db, folder, table) for table in FIELDS}
+        report = {}
+        for table in FIELDS:
+            parent = PARENTS.get(table)
+            if parent in supplied:
+                # Restore earlier links even when this delivery omits the child CSV.
+                key = FIELDS[parent][0]
+                db.execute(f"""
+                    UPDATE {table}
+                    SET {key} = unresolved_{key}, unresolved_{key} = NULL
+                    WHERE unresolved_{key} IN (SELECT {key} FROM {parent})
+                """)
+            if table in supplied:
+                report[table] = load_table(db, folder, table)
+        return report
 
 
 if __name__ == "__main__":
@@ -96,6 +131,7 @@ if __name__ == "__main__":
         report = load_delivery(args.delivery, args.database)
     except (OSError, ValueError, csv.Error, sqlite3.Error) as exc:
         parser.exit(1, f"Import failed: {exc}\n")
-    print("table       CSV rows   inserted   repeats in CSV   already stored")
-    for table, (total, inserted, repeats, unchanged) in report.items():
-        print(f"{table:<10} {total:>9} {inserted:>10} {repeats:>16} {unchanged:>16}")
+    print("table       CSV rows  extra rows  inserted  updated  unchanged  older")
+    for table, counts in report.items():
+        print(f"{table:<10} {counts['csv_rows']:>8} {counts['extra_rows']:>11} {counts['inserted']:>9}"
+              f" {counts['updated']:>8} {counts['unchanged']:>10} {counts['older']:>6}")

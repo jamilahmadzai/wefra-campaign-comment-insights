@@ -1,14 +1,18 @@
 # Campaign Comment Insights
 
-## Load delivery 1
+## Load the CSV deliveries
 
-From the supplied ZIP, place the four original CSVs in `data/delivery_1/`. Run this command from the repository root with Python 3 and SQLite 3.37 or later. The loader creates `campaign.sqlite3` if needed. Use `--database PATH` to choose a different file.
+Place the supplied `data/delivery_1/` and `data/delivery_2/` folders under the repository root. Run these commands from that root with Python 3 and SQLite 3.37 or later. The loader creates `campaign.sqlite3` if needed. Use `--database PATH` to choose a different file.
 
 ```sh
 python3 main.py data/delivery_1
+python3 main.py data/delivery_2
+python3 main.py data/delivery_2
 ```
 
-The command reads products, campaigns, posts and comments in that order. All four imports run in one transaction. A bad row or conflicting ID rolls back the delivery. Repeating this initial import on the same data preserves existing rows and classifications. This stage loads the first delivery only.
+Each command processes one folder in a single transaction, reading the available CSVs in parent-to-child order. A missing file leaves existing records in place. Delivery 2 has no products file, so all three products carry forward. The same command accepts future folders with these headers.
+
+### First delivery
 
 | Table | CSV rows | Repeated rows | Rows in SQLite after the first load |
 |---|---:|---:|---:|
@@ -17,27 +21,50 @@ The command reads products, campaigns, posts and comments in that order. All fou
 | Posts | 73 | 1 | 72 |
 | Comments | 3,105 | 75 | 3,030 |
 
-### Verify the counts independently
+### Second delivery and replay
 
-This reads the original CSVs and the database directly. For each table it checks the entire set of IDs, so a missing ID cannot be hidden by a different row with the same total count.
+| Comment import | Raw CSV rows | Distinct IDs | Inserted | Updated | Unchanged |
+|---|---:|---:|---:|---:|---:|
+| First pass over delivery 2 | 514 | 503 | 434 | 30 | 39 |
+| Second pass over delivery 2 | 514 | 503 | 0 | 0 | 503 |
+
+The 11 extra CSV rows consist of 10 exact repeats and one comment supplied as both an original and an edit. Before writing to SQLite, the loader chooses one version per ID. An explicit `edited_at` takes precedence over an undated original, and the newest timestamp wins even if its row appears first. When a later timestamp changes only metadata, the existing labels stay in place. A replay of an older version leaves the accepted edit intact. Conflicting rows without a distinct latest revision, or competing timestamps with unknown timezone ordering, stop the import and roll back its changes.
+
+Delivery 2 also added one campaign and 14 posts. Both passes ended with 3 products, 10 campaigns, 86 posts and 3,464 comments. The second pass produced the same logical SQLite dump as the first.
+
+### Verify the comment counts independently
+
+After both deliveries, use the original CSVs to count new IDs and compare overlapping texts. In these two supplied files each edited ID has just one dated revision. Sorting the originals before the edits makes the dated text the final value for each ID. The check uses the project's text cleanup to compare the expected wording with SQLite.
 
 ```sh
 python3 - <<'PY'
 import csv
 import sqlite3
 from pathlib import Path
+from cleaning import clean_comment
+
+def source_texts(folder):
+    with Path("data", folder, "comments.csv").open(encoding="utf-8-sig", newline="") as file:
+        rows = sorted(csv.DictReader(file), key=lambda row: bool(row["edited_at"].strip()))
+    return {row["comment_id"].strip(): clean_comment(row["comment_text"]) for row in rows}
+
+first = source_texts("delivery_1")
+second = source_texts("delivery_2")
+shared = first.keys() & second.keys()
+edited = {key for key in shared if first[key] != second[key]}
+counts = len(second.keys() - first.keys()), len(edited), len(shared - edited)
+assert counts == (434, 30, 39)
+print("New, edited, unchanged:", *counts)
 
 with sqlite3.connect("file:campaign.sqlite3?mode=ro", uri=True) as db:
-    for table, key in [("products", "product_id"), ("campaigns", "campaign_id"),
-                       ("posts", "post_id"), ("comments", "comment_id")]:
-        with Path("data/delivery_1", table + ".csv").open(encoding="utf-8-sig", newline="") as f:
-            source = [r[key].strip() for r in csv.DictReader(f)]
-        stored = [r[0] for r in db.execute(f"SELECT {key} FROM {table}")]
-        assert set(stored) == set(source) and len(stored) == len(set(source)), table
-        print(f"{table}: {len(source)} source rows, {len(set(source))} distinct IDs, {len(stored)} stored")
+    stored = db.execute("SELECT comment_id, comment_text FROM comments").fetchall()
+    assert len(stored) == 3464 and dict(stored) == {**first, **second}
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    print("All 3,464 IDs and their current texts match.")
 PY
 ```
+
+Run the incremental and missing-post tests with `python3 -m unittest discover -s tests -v`. The tests use temporary databases and cover label preservation, edit order, older replays and rollback on a conflicting revision.
 
 ### Cleaning decisions for delivery 1
 
@@ -81,7 +108,17 @@ erDiagram
 
 The dotted line represents a lookup by the cleaned ingredient name. For example, products containing hydrocortisone can all use the same hydrocortisone reaction counts. The solid lines show foreign keys between the four CSV tables.
 
-A comment whose post is missing keeps the supplied ID in `unresolved_post_id`. Its `post_id` stays empty until that post is available. This keeps the comment available for review and lets SQLite enforce the foreign key on resolved links.
+### Comments whose posts arrive later
+
+A comment whose post is missing keeps the supplied ID in `unresolved_post_id`. Its `post_id` stays empty. A review query starts from flagged comments and uses `LEFT JOIN` for posts, campaigns and products, so a flag stays visible even when its context is unknown.
+
+After importing posts, the loader checks stored comments for matching post IDs. When it finds a match, it moves the supplied ID into `post_id` and clears `unresolved_post_id`. This happens before the loader reads the incoming comments, so it works whether the export repeats the comment or omits it. Only those two link fields change. The comment’s text and classification are preserved.
+
+Run the missing-post test from the repository root. It uses a temporary database and a manually assigned flag.
+
+```sh
+python3 -m unittest discover -s tests -p test_missing_posts.py -v
+```
 
 ## Try the duplicate-ID check
 
