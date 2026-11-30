@@ -10,7 +10,7 @@ python3 main.py data/delivery_2
 python3 main.py data/delivery_2
 ```
 
-Each command processes one folder in a single transaction, reading the available CSVs in parent-to-child order. A missing file leaves existing records in place. Delivery 2 has no products file, so all three products carry forward. The same command accepts future folders with these headers.
+Each command imports one folder’s CSVs in a single transaction, reading the available files in parent-to-child order. A missing file leaves existing records in place. Delivery 2 has no products file, so all three products carry forward. After the CSV import, the command fetches openFDA reactions for ingredients without stored results. The first fetch requires internet access. The same command accepts future folders with these headers.
 
 ### First delivery
 
@@ -64,7 +64,7 @@ with sqlite3.connect("file:campaign.sqlite3?mode=ro", uri=True) as db:
 PY
 ```
 
-Run the incremental and missing-post tests with `python3 -m unittest discover -s tests -v`. The tests use temporary databases and cover label preservation, edit order, older replays and rollback on a conflicting revision.
+Run the tests with `python3 -m unittest discover -s tests -v`. They use temporary databases to check missing posts, edits, older replays, and openFDA refresh and failure handling. The openFDA tests simulate API responses and run offline.
 
 ### Cleaning decisions for delivery 1
 
@@ -74,6 +74,38 @@ Run the incremental and missing-post tests with `python3 -m unittest discover -s
 - **Platforms and ingredients.** Normalize the ten platform labels to Facebook, Instagram, TikTok and YouTube. For example, `IG` and `Insta` both map to Instagram. Lowercase ingredient names and remove a trailing dose or concentration, so `Calcium Carbonate 680mg` becomes `calcium carbonate`. Preserve salt names such as `hcl`. The original CSV retains the full product description.
 - **Numbers.** Interpret the German grouping separator in whole-number fields. For example, `86.073` impressions becomes `86073`. Store campaign budgets as integer euro cents, so `25.000` euros becomes `2500000` cents. Both blank impression counts stay SQL `NULL` because their values are unknown.
 - **Dates and times.** Store dates in ISO year-month-day order. Dotted dates are day-first, and slash dates with AM/PM are month-first. Store Unix seconds and timestamps with explicit offsets as UTC. Preserve offset-free timestamps as local clock values with no timezone suffix because the export supplies none. Blank edit timestamps stay `NULL`.
+
+## Reported reactions by active ingredient
+
+The pipeline searches adverse event reports by the exact standardized substance name in `patient.drug.openfda.substance_name.exact`. It expands a trailing `HCl` to `HYDROCHLORIDE` for the query. It asks openFDA to count complete reaction terms with `count=patient.reaction.reactionmeddrapt.exact` and keeps the top 10 per ingredient. Products that share an ingredient share its stored counts. A report can list several drugs and reactions. These counts describe what was reported and cannot establish causation or incidence. [FDA counting example](https://open.fda.gov/apis/drug/event/example-api-queries/) · [FDA explanation of the data](https://open.fda.gov/apis/drug/event/)
+
+On 30 November 2026, all 30 stored terms and counts matched the three API responses. The responses listed 28 October 2026 as the dataset’s last update.
+
+| Product | Stored ingredient | Most-reported term | Reports |
+|---|---|---|---:|
+| Calmeryn Night | diphenhydramine hcl | OFF LABEL USE | 33,773 |
+| Gastrelle | calcium carbonate | FATIGUE | 32,126 |
+| Dermolyx | hydrocortisone | OFF LABEL USE | 13,803 |
+
+Normal delivery runs reuse saved reactions. To replace the rankings with current figures, rerun a delivery with the refresh option. The command prints the retrieval date in UTC.
+
+```sh
+python3 main.py data/delivery_2 --refresh-openfda
+```
+
+Compare the ten live hydrocortisone terms and counts with the ten SQLite rows using these commands. Later API updates can change the figures.
+
+```sh
+curl --fail --silent --show-error --get 'https://api.fda.gov/drug/event.json' \
+  --data-urlencode 'search=patient.drug.openfda.substance_name.exact:"HYDROCORTISONE"' \
+  --data-urlencode 'count=patient.reaction.reactionmeddrapt.exact' \
+  --data-urlencode 'limit=10'
+sqlite3 -readonly -header -column campaign.sqlite3 \
+  "SELECT reaction, report_count FROM ingredient_reactions
+   WHERE active_ingredient = 'hydrocortisone' ORDER BY report_count DESC, reaction;"
+```
+
+A valid empty result or openFDA’s specific `404 No matches found!` response stores zero rows for that ingredient. The next delivery checks it again. A connection error, other API error or malformed response exits the command with an error and preserves the previous rankings for every ingredient. The CSV import has already committed, so the same command can be retried.
 
 ## Create the SQLite database
 

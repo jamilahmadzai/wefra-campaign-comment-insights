@@ -1,4 +1,4 @@
-"""Clean and load a campaign delivery into SQLite."""
+"""Load a campaign delivery into SQLite and fetch reported reactions from openFDA."""
 
 import argparse
 import csv
@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cleaning import clean_row
 from database import initialize_database, open_database
+from openfda import enrich_reactions
 
 
 # The first field is the primary key. Parents are loaded before their children.
@@ -126,6 +127,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("delivery", type=Path, help="Folder containing the CSV exports")
     parser.add_argument("--database", type=Path, default=Path("campaign.sqlite3"))
+    parser.add_argument("--refresh-openfda", action="store_true", help="Fetch fresh reaction counts for all ingredients")
     args = parser.parse_args()
     try:
         report = load_delivery(args.delivery, args.database)
@@ -135,3 +137,8 @@ if __name__ == "__main__":
     for table, counts in report.items():
         print(f"{table:<10} {counts['csv_rows']:>8} {counts['extra_rows']:>11} {counts['inserted']:>9}"
               f" {counts['updated']:>8} {counts['unchanged']:>10} {counts['older']:>6}")
+    try:
+        for message in enrich_reactions(args.database, refresh=args.refresh_openfda):
+            print(message)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        parser.exit(1, f"CSV import complete. Reaction enrichment failed: {exc}\n")
