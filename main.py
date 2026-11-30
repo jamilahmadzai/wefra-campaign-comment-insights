@@ -1,4 +1,4 @@
-"""Load a campaign delivery into SQLite and fetch reported reactions from openFDA."""
+"""Load a delivery, fetch reported reactions and classify pending comments in SQLite."""
 
 import argparse
 import csv
@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cleaning import clean_row
+from classification import classify_pending
 from database import initialize_database, open_database
 from openfda import enrich_reactions
 
@@ -142,3 +143,7 @@ if __name__ == "__main__":
             print(message)
     except (OSError, ValueError, sqlite3.Error) as exc:
         parser.exit(1, f"CSV import complete. Reaction enrichment failed: {exc}\n")
+    try:
+        print(f"Classification: {classify_pending(args.database)}")
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        parser.exit(1, f"Classification failed: {exc}\n")
