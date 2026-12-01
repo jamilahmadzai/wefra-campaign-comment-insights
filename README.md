@@ -1,6 +1,6 @@
 # Campaign Comment Insights
 
-The pipeline uses Gemini 3.1 Flash-Lite to classify campaign comments and saves the results in SQLite. Any possible side effect takes priority and is flagged for human review. The dashboard is pending. [Classification prompt](prompts/classify_comment.txt)
+The pipeline uses Gemini 3.1 Flash-Lite to classify campaign comments and saves the results in SQLite. Any possible side effect takes priority and is flagged for human review. [Classification prompt](prompts/classify_comment.txt)
 
 ## Set up and run
 
@@ -15,6 +15,8 @@ python3 main.py data/delivery_2
 ```
 
 Interrupted runs resume from saved decisions. Each successful run writes `output/classified_comments.csv` beside the database, with one row per comment ordered by ID. Review flags are `true` or `false`.
+
+Run `python3 dashboard.py` and open [the local dashboard](http://127.0.0.1:8000/). Choose **Campaign sentiment** for campaign counts or **Product side effects** for flagged comments per product alongside its ingredient’s openFDA reaction terms and report counts.
 
 ## Database
 

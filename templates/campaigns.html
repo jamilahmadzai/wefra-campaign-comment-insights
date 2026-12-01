@@ -1,0 +1,19 @@
+<div class="hero">
+  <div>
+    <h1>Campaign sentiment</h1>
+    <p>Unclassified counts include blank comments and comments awaiting analysis.</p>
+  </div>
+  <div class="scope" role="group" aria-label="Report coverage">
+    <div><b>$campaigns</b><span>Campaigns</span></div>
+    <div><b>$linked</b><span>Linked comments</span></div>
+  </div>
+</div>
+<dl class="metrics" aria-label="Comment totals across linked campaigns">$metrics</dl>
+<section class="breakdown" aria-labelledby="breakdown">
+  <h2 id="breakdown">Campaign breakdown</h2>
+  <table aria-labelledby="breakdown">
+    <thead><tr><th scope="col">Campaign</th><th scope="col">Positive</th><th scope="col">Neutral</th><th scope="col">Negative</th><th scope="col">Unclassified</th></tr></thead>
+    <tbody>$table_rows</tbody>
+  </table>
+</section>
+$coverage
