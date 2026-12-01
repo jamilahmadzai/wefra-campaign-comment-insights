@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from dashboard import render_dashboard
 from database import open_database
 from main import FIELDS, load_delivery
 
@@ -51,6 +52,11 @@ class MissingPostTest(unittest.TestCase):
                     label = ("C42", "I felt dizzy.", "side_effect", "negative", "Mentions dizziness.")
                     self.assertEqual(db.execute(REVIEW_QUERY).fetchall(), [label + ("P42", None, None, None)])
 
+                page = render_dashboard(database, "/review")
+                self.assertIn("<small>P42</small> Record unavailable", page)
+                self.assertEqual(page.count("<dd>Unavailable</dd>"), 2)
+                self.assertIn("Mentions dizziness.", page)
+
                 later = root / "later"
                 follow_up = {"posts": [{"post_id": "P42", "campaign_id": "CA1"}]}
                 if resend:
@@ -63,3 +69,9 @@ class MissingPostTest(unittest.TestCase):
                         self.assertEqual(db.execute(REVIEW_QUERY).fetchall(), [label + (None, "P42", "CA1", "PR1")])
                         self.assertEqual(db.execute("SELECT COUNT(*) FROM comments").fetchone()[0], 1)
                         self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                    page = render_dashboard(database, "/review")
+                    self.assertEqual(page.count("<small>C42</small>"), 1)
+                    for linked_id in ("P42", "CA1", "PR1"):
+                        self.assertIn(f"<small>{linked_id}</small>", page)
+                    self.assertNotIn("Record unavailable", page)
+                    self.assertIn("Mentions dizziness.", page)

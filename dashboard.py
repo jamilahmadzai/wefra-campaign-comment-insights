@@ -138,21 +138,74 @@ def render_products(database):
     )
 
 
+def render_review(database):
+    with read_database(database) as db:
+        rows = db.execute("""
+            SELECT c.comment_id, c.comment_text, c.reason, c.unresolved_post_id,
+                   p.post_id, p.platform, p.unresolved_campaign_id,
+                   ca.campaign_id, ca.campaign_name, ca.unresolved_product_id,
+                   pr.product_id, pr.product_name
+            FROM comments AS c
+            LEFT JOIN posts AS p ON p.post_id = c.post_id
+            LEFT JOIN campaigns AS ca ON ca.campaign_id = p.campaign_id
+            LEFT JOIN products AS pr ON pr.product_id = ca.product_id
+            WHERE c.side_effect_flag = 1
+            ORDER BY c.comment_id
+        """).fetchall()
+        pending = db.execute("""
+            SELECT COUNT(*) FROM comments WHERE side_effect_flag IS NULL AND comment_text <> ''
+        """).fetchone()[0]
+
+    entry = Template((TEMPLATES / "review_entry.html").read_text(encoding="utf-8"))
+    entries = []
+    for row in rows:
+        entries.append(entry.substitute(
+            comment_id=escape(row["comment_id"]), text=escape(row["comment_text"]), reason=escape(row["reason"]),
+            post=review_context(row["post_id"], row["platform"], row["unresolved_post_id"], "Platform unavailable"),
+            campaign=review_context(row["campaign_id"], row["campaign_name"], row["unresolved_campaign_id"]),
+            product=review_context(row["product_id"], row["product_name"], row["unresolved_product_id"]),
+        ))
+    if not entries:
+        message = "No comments are currently flagged."
+        if pending:
+            message += " Refresh after classification to see newly flagged comments."
+        entries.append(f'<p class="empty">{message}</p>')
+    return Template((TEMPLATES / "review.html").read_text(encoding="utf-8")).substitute(
+        flagged=f"{len(rows):,}", pending=f"{pending:,}", entries="".join(entries),
+    )
+
+
+def review_context(record_id, label, unresolved_id, missing_label="Name unavailable"):
+    if record_id is not None:
+        return f'<small>{escape(record_id)}</small> {escape(label or missing_label)}'
+    if unresolved_id is not None:
+        return f'<small>{escape(unresolved_id)}</small> Record unavailable'
+    return "Unavailable"
+
+
+VIEWS = {
+    "/": ("Campaign sentiment", render_campaigns),
+    "/products": ("Product side effects", render_products),
+    "/review": ("Needs human review", render_review),
+}
+
+
 def render_dashboard(database, path="/"):
-    is_products = path == "/products"
+    title, render_view = VIEWS[path]
+    links = []
+    for url, (label, _) in VIEWS.items():
+        current = ' aria-current="page"' if path == url else ''
+        links.append(f'<a href="{url}"{current}>{label}<span class="tab-indicator" aria-hidden="true"></span></a>')
     return Template((TEMPLATES / "dashboard.html").read_text(encoding="utf-8")).substitute(
         styles=(TEMPLATES / "dashboard.css").read_text(encoding="utf-8"),
-        title="Product side effects" if is_products else "Campaign sentiment",
-        campaign_current='' if is_products else ' aria-current="page"',
-        product_current=' aria-current="page"' if is_products else '',
-        content=render_products(database) if is_products else render_campaigns(database),
+        title=title, navigation="".join(links), content=render_view(database),
     )
 
 
 def serve(database, environ, start_response):
     status = "200 OK"
     path = environ["PATH_INFO"]
-    if path not in ("/", "/products"):
+    if path not in VIEWS:
         status, body = "404 Not Found", "Page not found."
     else:
         body = render_dashboard(database, path)

@@ -46,6 +46,9 @@ class DashboardTest(unittest.TestCase):
     def test_empty_database_and_missing_file(self):
         self.assertIn("No campaigns loaded.", render_dashboard(self.database))
         self.assertIn("No products loaded.", render_dashboard(self.database, "/products"))
+        empty_review = render_dashboard(self.database, "/review")
+        self.assertIn("No comments are currently flagged.", empty_review)
+        self.assertNotIn("Refresh after classification", empty_review)
         missing = self.database.with_name("missing.sqlite3")
         with self.assertRaises(sqlite3.OperationalError):
             campaign_counts(missing)
@@ -82,3 +85,38 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("No openFDA results stored.", page)
         for product in ("One (P1)", "Two (P2)"):
             self.assertIn(f'aria-label="1 more reaction for {product}"', page)
+
+    def test_queue_shows_current_flags_with_partial_context(self):
+        with open_database(self.database) as db:
+            db.executescript("""
+                INSERT INTO campaigns (campaign_id, campaign_name, unresolved_product_id)
+                VALUES ('C1','Spring & Summer','P99');
+                INSERT INTO posts (post_id, campaign_id, unresolved_campaign_id, platform)
+                VALUES ('post1','C1',NULL,'Instagram'), ('post2',NULL,'C99','TikTok');
+                INSERT INTO comments (comment_id, post_id, comment_text, topic, sentiment, side_effect_flag, reason)
+                VALUES ('flag1','post1','Rötung & Jucken','side_effect','negative',1,'Reports a rash & itching.'),
+                       ('flag2','post2','Felt unwell','side_effect','neutral',1,'Mentions feeling unwell.'),
+                       ('safe','post1','It helped','effect','positive',0,'Reports relief.'),
+                       ('pending',NULL,'Unclassified text',NULL,NULL,NULL,NULL),
+                       ('blank',NULL,'',NULL,NULL,NULL,NULL);
+            """)
+        page = render_dashboard(self.database, "/review")
+        for key in ("flag1", "flag2"):
+            self.assertEqual(page.count(f"<small>{key}</small>"), 1)
+        for key in ("safe", "pending", "blank"):
+            self.assertNotIn(f"<small>{key}</small>", page)
+        for value in ("Rötung &amp; Jucken", "Reports a rash &amp; itching.", "Spring &amp; Summer",
+                      "<small>P99</small> Record unavailable", "<small>C99</small> Record unavailable"):
+            self.assertIn(value, page)
+        self.assertIn("<b>1</b><span>Awaiting classification</span>", page)
+        with open_database(self.database) as db:
+            db.execute("UPDATE comments SET comment_text = 'Edited text' WHERE comment_id = 'flag1'")
+        page = render_dashboard(self.database, "/review")
+        self.assertNotIn("<small>flag1</small>", page)
+        self.assertIn("<small>flag2</small>", page)
+        with open_database(self.database) as db:
+            db.execute("UPDATE comments SET comment_text = 'Updated text' WHERE comment_id = 'flag2'")
+        page = render_dashboard(self.database, "/review")
+        self.assertIn("<b>0</b><span>Flagged comments</span>", page)
+        self.assertIn("<b>3</b><span>Awaiting classification</span>", page)
+        self.assertIn("Refresh after classification", page)
