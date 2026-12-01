@@ -2,14 +2,17 @@ import csv
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.error import HTTPError
 
+from chatgpt_plan import PLAN_SCOPE, PlanSession
 from classification import MAX_REASON_LENGTH, classify_pending, parse_classification
 from database import open_database
 from main import FIELDS, load_delivery
@@ -20,9 +23,9 @@ POSITIVE = {"topic": "effect", "sentiment": "positive", "side_effect_flag": Fals
 FLAGGED = {"topic": "side_effect", "sentiment": "negative", "side_effect_flag": True, "reason": "Reports a rash."}
 
 
-def model_response(answer, finish="STOP"):
-    candidate = {"finishReason": finish, "content": {"parts": [{"text": json.dumps(answer)}]}}
-    return io.BytesIO(json.dumps({"candidates": [candidate]}).encode())
+def model_response(answer):
+    response = SimpleNamespace(status="completed", output_text=json.dumps(answer))
+    return nullcontext([SimpleNamespace(type="response.completed", response=response)])
 
 
 class ClassificationTest(unittest.TestCase):
@@ -46,6 +49,36 @@ class ClassificationTest(unittest.TestCase):
             rows = db.execute("SELECT comment_id, topic, sentiment, side_effect_flag, reason FROM comments")
             return {key: tuple(labels) for key, *labels in rows}
 
+    def mock_chatgpt(self):
+        session = PlanSession("test-client", "test-user", {"access_token": "fixture",
+                              "token_type": "Bearer", "expires_in": 300, "scope": PLAN_SCOPE})
+        session.model = "test-model"
+        mocks = ExitStack()
+        self.addCleanup(mocks.close)
+        login = mocks.enter_context(patch("chatgpt_plan.sign_in", return_value=session))
+        sdk = mocks.enter_context(patch("openai.OpenAI"))
+        return login, sdk.return_value.__enter__.return_value.responses.create
+
+    def test_only_pending_rows_are_sent_and_replay_skips_sign_in(self):
+        login, request = self.mock_chatgpt()
+        folder = self.delivery("first", {"comment_id": "saved", "comment_text": "It helped."},
+                               {"comment_id": "new", "comment_text": "I got a rash."},
+                               {"comment_id": "blank", "comment_text": ""})
+        load_delivery(folder, self.db)
+        with open_database(self.db) as db:
+            db.execute("UPDATE comments SET topic='effect', sentiment='positive', side_effect_flag=0, "
+                       "reason='Existing reason.' WHERE comment_id='saved'")
+        original = self.labels()["saved"]
+        request.return_value = model_response(FLAGGED)
+        run = classify_pending(self.db)
+        self.assertEqual((run.saved, run.already_classified, run.blank, run.llm_calls), (1, 1, 1, 1))
+        self.assertEqual(request.call_args.kwargs["input"], [{"role": "user", "content": "I got a rash."}])
+        self.assertEqual(self.labels()["saved"], original)
+        self.assertEqual(self.labels()["new"], ("side_effect", "negative", 1, "Reports a rash."))
+        self.assertEqual(classify_pending(self.db).llm_calls, 0)
+        login.assert_called_once_with()
+        request.assert_called_once()
+
     def test_validate_all_four_fields(self):
         self.assertEqual(parse_classification(json.dumps(FLAGGED)), FLAGGED)
         invalid = [
@@ -62,65 +95,85 @@ class ClassificationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_classification(text)
 
-    @patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"})
-    @patch("classification.urlopen")
-    def test_invalid_result_is_pending_and_retry_only_sends_unfinished_text(self, request):
+    def test_invalid_result_is_pending_and_retry_only_sends_unfinished_text(self):
+        login, request = self.mock_chatgpt()
         folder = self.delivery("first", {"comment_id": "a", "comment_text": "It helped."},
                                {"comment_id": "b", "comment_text": "I got a rash."},
                                {"comment_id": "c", "comment_text": "   "})
         load_delivery(folder, self.db)
-        request.side_effect = [model_response(POSITIVE), model_response(dict(FLAGGED, side_effect_flag=False))]
+        request.side_effect = [model_response(POSITIVE), model_response(dict(FLAGGED, side_effect_flag=False)),
+                               model_response(FLAGGED)]
         with self.assertRaisesRegex(ValueError, "Stopped at b: .*saved=1 .*llm_calls=2"):
             classify_pending(self.db)
         self.assertEqual(self.labels(), {
             "a": ("effect", "positive", 0, "Reports relief."), "b": (None,) * 4, "c": (None,) * 4,
         })
-        request.side_effect = [model_response(FLAGGED)]
         resumed = classify_pending(self.db)
         self.assertEqual((resumed.saved, resumed.llm_calls, resumed.already_classified, resumed.blank), (1, 1, 1, 1))
         self.assertEqual(self.labels()["b"], ("side_effect", "negative", 1, "Reports a rash."))
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
-            self.assertEqual(classify_pending(self.db).llm_calls, 0)
-        texts = [json.loads(call.args[0].data)["contents"][0]["parts"][0]["text"] for call in request.call_args_list]
+        self.assertEqual(classify_pending(self.db).llm_calls, 0)
+        self.assertEqual(login.call_count, 2)
+        texts = [call.kwargs["input"][0]["content"] for call in request.call_args_list]
         self.assertEqual(texts, ["It helped.", "I got a rash.", "I got a rash."])
 
-    @patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"})
-    @patch("classification.time.sleep")
-    @patch("classification.urlopen")
-    def test_counts_transient_retry_and_rejects_truncated_answer(self, request, sleep):
-        load_delivery(self.delivery("first", {"comment_id": "a", "comment_text": "It helped."}), self.db)
-        request.side_effect = [model_response(POSITIVE, finish="MAX_TOKENS")]
-        with self.assertRaisesRegex(ValueError, "complete answer.*saved=0 .*llm_calls=1"):
-            classify_pending(self.db)
-        self.assertEqual(self.labels()["a"], (None,) * 4)
-        request.side_effect = [HTTPError("url", 503, "Unavailable", {}, io.BytesIO()), model_response(POSITIVE)]
-        run = classify_pending(self.db)
-        self.assertEqual((run.saved, run.llm_calls), (1, 2))
-        sleep.assert_called_once()
-
-    @patch("classification.urlopen")
-    def test_blank_comment_can_gain_and_lose_classifiable_text(self, request):
+    def test_blank_comment_can_gain_and_lose_classifiable_text(self):
+        login, request = self.mock_chatgpt()
         blank = {"comment_id": "a", "comment_text": " "}
         load_delivery(self.delivery("blank", blank), self.db)
-        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
-            self.assertEqual(classify_pending(self.db).llm_calls, 0)
-            filled = dict(blank, comment_text="I got a rash.", edited_at="2026-01-02 12:00:00")
-            load_delivery(self.delivery("filled", filled), self.db)
-            with self.assertRaisesRegex(ValueError, "GEMINI_API_KEY.*llm_calls=0"):
-                classify_pending(self.db)
-        request.assert_not_called()
+        self.assertEqual(classify_pending(self.db).llm_calls, 0)
+        login.assert_not_called()
+        filled = dict(blank, comment_text="I got a rash.", edited_at="2026-01-02 12:00:00")
+        load_delivery(self.delivery("filled", filled), self.db)
         request.return_value = model_response(FLAGGED)
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
-            self.assertEqual(classify_pending(self.db).llm_calls, 1)
-            self.assertEqual(self.labels()["a"][2], 1)
-            emptied = dict(blank, edited_at="2026-01-03 12:00:00")
-            load_delivery(self.delivery("emptied", emptied), self.db)
-            self.assertEqual(classify_pending(self.db).llm_calls, 0)
+        self.assertEqual(classify_pending(self.db).llm_calls, 1)
+        self.assertEqual(self.labels()["a"][2], 1)
+        emptied = dict(blank, edited_at="2026-01-03 12:00:00")
+        load_delivery(self.delivery("emptied", emptied), self.db)
+        self.assertEqual(classify_pending(self.db).llm_calls, 0)
         self.assertEqual(self.labels()["a"], (None,) * 4)
+        login.assert_called_once_with()
         request.assert_called_once()
 
-    @unittest.skipUnless(os.environ.get("WEFRA_LIVE_TEST") == "1", "opt-in live Gemini delivery check")
+    def test_token_refresh_timeout_retries_before_the_model_call(self):
+        login, request = self.mock_chatgpt()
+        login.return_value.expires = 0
+        login.return_value.refresh_token = "test-refresh"
+        refreshed = {"access_token": "fixture", "token_type": "Bearer", "expires_in": 300}
+        load_delivery(self.delivery("first", {"comment_id": "a", "comment_text": "It helped."}), self.db)
+        request.return_value = model_response(POSITIVE)
+        with patch("chatgpt_plan.token_request", side_effect=[TimeoutError(), refreshed]) as refresh, \
+                patch("classification.time.sleep") as sleep:
+            run = classify_pending(self.db)
+        self.assertEqual(refresh.call_count, 2)
+        sleep.assert_called_once_with(2)
+        self.assertEqual((run.saved, run.llm_calls), (1, 1))
+        request.assert_called_once()
+
+    def test_delivery_edit_and_replay_through_default_cli(self):
+        login, request = self.mock_chatgpt()
+        request.side_effect = [model_response(answer) for answer in (
+            POSITIVE, dict(POSITIVE, topic="usage_question", sentiment="neutral"),
+            dict(POSITIVE, topic="price_availability", sentiment="neutral"), FLAGGED, FLAGGED,
+        )]
+
+        def run_cli(command):
+            output = io.StringIO()
+            with patch.object(sys, "argv", command), redirect_stdout(output):
+                runpy.run_path(command[0], run_name="__main__")
+            return output.getvalue()
+
+        self.check_delivery_edit_and_replay(run_cli)
+        self.assertEqual(login.call_count, 2)
+        self.assertEqual(request.call_count, 5)
+
+    @unittest.skipUnless(os.environ.get("WEFRA_LIVE_TEST") == "1", "opt-in live ChatGPT delivery check")
     def test_live_delivery_edit_and_replay_through_cli(self):
+        def run_cli(command):
+            return subprocess.check_output([sys.executable, *command], text=True, timeout=1200)
+
+        self.check_delivery_edit_and_replay(run_cli)
+
+    def check_delivery_edit_and_replay(self, run_cli):
         edit = {"comment_id": "edit", "comment_text": "Das Mittel hilft mir sehr. Endlich kann ich gut schlafen!"}
         same = {"comment_id": "same", "comment_text": "Is the small pack in stock?"}
         likes = {"comment_id": "likes", "comment_text": "Should I take it before breakfast?", "likes": "1"}
@@ -133,22 +186,19 @@ class ClassificationTest(unittest.TestCase):
             {"comment_id": "new", "post_id": "missing", "comment_text": "My daughter got a rash after using it."},
         )
 
-        def run_cli(folder, env):
-            proc = subprocess.run([sys.executable, str(ROOT / "main.py"), str(folder), "--database", str(self.db)],
-                                  env=env, capture_output=True, text=True, timeout=360)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            line = next(line for line in proc.stdout.splitlines() if line.startswith("Classification: "))
-            print(f"\n{folder.name} — {line}", flush=True)
+        def process(folder):
+            output = run_cli([str(ROOT / "main.py"), str(folder), "--database", str(self.db)])
+            line = next(line for line in output.splitlines() if line.startswith("Classification: "))
             return {name: int(n) for name, n in (field.split("=") for field in line.split()[1:])}
 
-        one = run_cli(first, os.environ)
+        one = process(first)
         baseline = self.labels()
         self.assertEqual(one["saved"], 3)
         self.assertGreaterEqual(one["llm_calls"], 3)
         self.assertEqual(baseline["edit"][:3], ("effect", "positive", 0))
         self.assertEqual(baseline["blank"], (None,) * 4)
 
-        two = run_cli(second, os.environ)
+        two = process(second)
         final = self.labels()
         self.assertEqual(two["saved"], 2)
         self.assertGreaterEqual(two["llm_calls"], 2)
@@ -156,7 +206,6 @@ class ClassificationTest(unittest.TestCase):
             self.assertEqual(final[key], baseline[key])
         for key in ("edit", "new"):
             self.assertEqual((final[key][0], final[key][2]), ("side_effect", 1))
-            print(f"{key}: {final[key]}", flush=True)
         with open_database(self.db) as db:
             self.assertEqual(db.execute("SELECT unresolved_post_id FROM comments WHERE comment_id='new'").fetchone(),
                              ("missing",))
@@ -168,7 +217,7 @@ class ClassificationTest(unittest.TestCase):
         self.assertEqual({row["comment_id"] for row in rows if row["side_effect_flag"] == "true"}, {"new", "edit"})
         before_csv = exported.read_bytes()
 
-        replay = run_cli(second, {**os.environ, "GEMINI_API_KEY": ""})
+        replay = process(second)
         self.assertEqual(replay, {"saved": 0, "already_classified": 4, "blank": 1, "llm_calls": 0})
         self.assertEqual(exported.read_bytes(), before_csv)
         with open_database(self.db) as db:

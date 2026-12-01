@@ -1,19 +1,16 @@
-"""Classify pending comment texts with Gemini and save validated decisions in SQLite."""
+"""Classify pending comment texts and save validated decisions in SQLite."""
 
 import json
-import os
 import sqlite3
 import time
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
+import chatgpt_plan
 from database import open_database
 
 
-MODEL = "gemini-3.1-flash-lite"
 PROMPT = Path(__file__).with_name("prompts") / "classify_comment.txt"
 TOPICS = ("effect", "side_effect", "price_availability", "usage_question", "other", "spam")
 SENTIMENTS = ("positive", "neutral", "negative")
@@ -43,36 +40,15 @@ def parse_classification(text):
     return answer
 
 
-def ask_gemini(key, prompt, comment):
-    """Make one request for one comment. Only the prompt and comment text are sent."""
-    payload = {
-        "systemInstruction": {"parts": [{"text": prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": comment}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
-    }
-    request = Request(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-    )
-    with urlopen(request, timeout=45) as response:
-        body = json.load(response)
-    try:
-        candidate = body["candidates"][0]
-        if candidate["finishReason"] != "STOP":
-            raise ValueError("Gemini did not return a complete answer")
-        text = "".join(part["text"] for part in candidate["content"]["parts"] if not part.get("thought"))
-    except (AttributeError, IndexError, KeyError, TypeError) as exc:
-        raise ValueError("Gemini did not return a usable candidate") from exc
-    return parse_classification(text)
-
-
 @dataclass
 class ClassificationRun:
     already_classified: int
     blank: int
     saved: int = 0
     llm_calls: int = 0
+
+    def count_request(self):
+        self.llm_calls += 1
 
     def __str__(self):
         return (f"saved={self.saved} already_classified={self.already_classified} "
@@ -90,19 +66,17 @@ def classify_pending(database):
         """).fetchall()
         if not pending:
             return run
-        key = os.environ.get("GEMINI_API_KEY")
-        if not key:
-            raise ValueError(f"Set GEMINI_API_KEY to classify pending comments. {run}")
+        session = chatgpt_plan.sign_in()
         prompt = PROMPT.read_text(encoding="utf-8")
         for (comment_id,) in pending:
             try:
-                classify_one(db, comment_id, key, prompt, run)
+                classify_one(db, comment_id, session, prompt, run)
             except (OSError, ValueError, HTTPException, sqlite3.Error) as exc:
                 raise ValueError(f"Stopped at {comment_id}: {exc}. {run}") from exc
     return run
 
 
-def classify_one(db, comment_id, key, prompt, run):
+def classify_one(db, comment_id, session, prompt, run):
     for attempt in range(1, 4):
         try:
             with db:
@@ -114,17 +88,16 @@ def classify_one(db, comment_id, key, prompt, run):
                 """, (comment_id,)).fetchone()
                 if row is None:
                     return
-                run.llm_calls += 1
-                answer = ask_gemini(key, prompt, row[0])
+                answer = session.classify(prompt, row[0], on_request=run.count_request)
                 db.execute("""
                     UPDATE comments SET topic = :topic, sentiment = :sentiment,
                         side_effect_flag = :side_effect_flag, reason = :reason WHERE comment_id = :comment_id
                 """, {**answer, "comment_id": comment_id})
             run.saved += 1
             return
-        except HTTPError as exc:
-            with exc:
-                if exc.code not in (500, 502, 503, 504) or attempt == 3:
-                    raise
-            # The transaction has rolled back before waiting or retrying.
-            time.sleep(2 ** attempt)
+        except TimeoutError:
+            if attempt == 3:
+                raise
+            delay = 2 ** attempt
+        # The transaction has rolled back before waiting or retrying.
+        time.sleep(delay)

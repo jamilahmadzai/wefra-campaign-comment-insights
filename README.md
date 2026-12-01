@@ -1,22 +1,25 @@
 # Campaign Comment Insights
 
-The pipeline uses Gemini 3.1 Flash-Lite to classify campaign comments and saves the results in SQLite. Any possible side effect takes priority and is flagged for human review. [Classification prompt](prompts/classify_comment.txt)
+The pipeline uses ChatGPT to classify campaign comments, saves the results in SQLite and flags possible side effects for human review. [Classification prompt](prompts/classify_comment.txt)
 
 ## Set up and run
 
-Use Python 3 (standard library) with SQLite 3.37+. Place the supplied `data/delivery_1/` and `data/delivery_2/` under the repository root. Set `GEMINI_API_KEY` in your shell. Fetching openFDA reactions and classifying comments require internet access. For a small trial, run the [live check](#verify-classification-on-small-deliveries).
-
-Run from the repository root. The first command creates `campaign.sqlite3`.
+Use Python 3.10+ with SQLite 3.37+ and a ChatGPT account that can authorize plan usage. Place the supplied `data/delivery_1/` and `data/delivery_2/` in the repository. Run these commands from the repository root.
 
 ```sh
-python3 main.py data/delivery_1
-python3 main.py data/delivery_2
-python3 main.py data/delivery_2
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python main.py data/delivery_1
+python main.py data/delivery_2
+python main.py data/delivery_2
 ```
 
-Interrupted runs resume from saved decisions. Each successful run writes `output/classified_comments.csv` beside the database, with one row per comment ordered by ID. Review flags are `true` or `false`.
+The first command that processes a delivery creates `campaign.sqlite3`. Fetching openFDA reactions and classifying comments require internet access. When a delivery has pending comments, choose **Continue with ChatGPT** in your browser and authorize plan usage. Tokens stay in memory for that run. Replaying a completed delivery skips sign-in.
 
-Run `python3 dashboard.py` and open [the local dashboard](http://127.0.0.1:8000/). It shows sentiment per campaign, product flag counts alongside openFDA reactions, and a **Needs human review** list with each flagged comment, its reason and available post, campaign and product details.
+If a request fails, rerun the same delivery command with the same database. It resumes at the first unsaved comment. Each completed run writes `output/classified_comments.csv` beside the database, with one row per comment ordered by ID. [Verified delivery run](output/run_log.md) · [Final CSV](output/classified_comments.csv)
+
+Run `python dashboard.py` and open the local dashboard. It shows sentiment per campaign, product flag counts alongside openFDA reactions, and a **Needs human review** list with each flagged comment, its reason and available post, campaign and product details. [Open dashboard](http://127.0.0.1:8000/)
 
 ## Database
 
@@ -43,14 +46,9 @@ Solid lines are foreign keys. The dotted line matches products to reactions by i
 
 On 30 November 2026, the top 10 reaction terms and their counts matched openFDA for all three ingredients. These counts measure reports mentioning both substance and reaction. They cannot establish causation. Refresh with `--refresh-openfda`. [Hydrocortisone query](https://api.fda.gov/drug/event.json?search=patient.drug.openfda.substance_name.exact%3A%22HYDROCORTISONE%22&count=patient.reaction.reactionmeddrapt.exact&limit=10)
 
-## Verify classification on small deliveries
+## Verify classification
 
-```sh
-python3 -m unittest discover -s tests -v
-WEFRA_LIVE_TEST=1 python3 -m unittest discover -s tests -p test_classification.py -v
-```
-
-The first command runs offline. The live check uses your Gemini key and a temporary database. It made 3 calls initially, 2 for one new and one edited comment, and 0 on replay. The replay preserved every row and label.
+With the virtual environment active, run `python -m unittest discover -s tests -v` for the offline suite. It checks new comments, text edits, likes-only edits and a replay with zero model calls. To try the prompt on eight German and English examples using your ChatGPT plan, run `python tests/check_classification_prompt.py`.
 
 ## With more time
 

@@ -2,6 +2,8 @@
 
 I used Codex to inspect the CSVs and draft the SQLite schema, the Python initializer, and the README. During review, I checked the proposed relationships against the brief and used temporary records to exercise them.
 
+I started with Gemini 3.1 Flash-Lite. Its daily request quota stopped the first delivery after 483 saved classifications, so I switched to ChatGPT (`gpt-6.2-sol`). I ran both deliveries from an empty database, including those same 483 comments. [Full run and comparison](output/run_log.md)
+
 Codex also built the campaign and product dashboard views. A keyboard test showed that “Skip to report” scrolled the page but left focus on the document body. The browser’s accessibility tree also gave all three reaction controls the name “7 more reactions.” We made the report focusable and included the product name and ID in each control’s accessible label. A repeat check confirmed both changes.
 
 ## Simplifying the first schema

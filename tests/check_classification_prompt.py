@@ -1,15 +1,14 @@
-"""Run the prompt against synthetic comments using Gemini. Invoke this live check explicitly."""
+"""Run the prompt against synthetic comments using a signed-in ChatGPT plan. Invoke this live check explicitly."""
 
-import os
 import sys
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 
 # Support the documented direct invocation from the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from classification import MODEL, PROMPT, ask_gemini
+from chatgpt_plan import sign_in
+from classification import PROMPT
 
-# Expectations stay in the test. Only the comment and the classification prompt go to Gemini.
+# Expectations stay in the test. Only the comment and the classification prompt go to ChatGPT.
 CASES = [
     ("DE uncertain", "Seit der zweiten Tablette zittern meine Hände. Vielleicht liegt es am Kaffee, aber das macht mir Sorgen.",
      "side_effect", "negative", True),
@@ -31,18 +30,17 @@ CASES = [
 
 
 def main():
-    key = os.environ.get("GEMINI_API_KEY")
-    if not key:
-        sys.exit("Set GEMINI_API_KEY in your environment to run this live check.")
+    try:
+        session = sign_in()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Could not sign in to ChatGPT: {exc}")
     prompt = PROMPT.read_text(encoding="utf-8")
     passed = 0
-    print(f"Testing {len(CASES)} comments with {MODEL}", flush=True)
+    print(f"Testing {len(CASES)} comments with {session.model}", flush=True)
     for name, comment, topic, sentiment, flag in CASES:
         try:
-            answer = ask_gemini(key, prompt, comment)
-        except HTTPError as exc:
-            sys.exit(f"{name}: Gemini returned HTTP {exc.code}.")
-        except (URLError, TimeoutError, ValueError, KeyError) as exc:
+            answer = session.classify(prompt, comment)
+        except (OSError, ValueError) as exc:
             sys.exit(f"{name}: {exc}")
         actual = (answer["topic"], answer["sentiment"], answer["side_effect_flag"])
         expected = (topic, sentiment, flag)
