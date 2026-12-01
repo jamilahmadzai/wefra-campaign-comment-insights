@@ -4,11 +4,13 @@ import re
 from datetime import date, datetime, timezone
 from html import unescape
 
+from database import SQLITE_MAX_INTEGER
+
 
 PLATFORMS = {
     "fb": "Facebook", "facebook": "Facebook",
     "ig": "Instagram", "insta": "Instagram", "instagram": "Instagram",
-    "tiktok": "TikTok", "youtube": "YouTube",
+    "tiktok": "TikTok", "yt": "YouTube", "youtube": "YouTube",
 }
 
 
@@ -36,12 +38,18 @@ def clean_timestamp(value):
     return parsed.isoformat()
 
 
+def checked_integer(number):
+    if number > SQLITE_MAX_INTEGER:
+        raise ValueError("number exceeds SQLite's integer range")
+    return number
+
+
 def whole_number(value):
     if value is None:
         return None
     if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)", value):
         raise ValueError("expected a nonnegative whole number")
-    return int(value.replace(".", ""))
+    return checked_integer(int(value.replace(".", "")))
 
 
 def euro_cents(value):
@@ -51,7 +59,7 @@ def euro_cents(value):
     euros, separator, cents = value.partition(",")
     if separator and not re.fullmatch(r"[0-9]{1,2}", cents):
         raise ValueError("expected a euro amount with at most two decimal places")
-    return whole_number(euros) * 100 + int(cents.ljust(2, "0"))
+    return checked_integer(whole_number(euros) * 100 + int(cents.ljust(2, "0")))
 
 
 def clean_ingredient(value):
@@ -62,8 +70,8 @@ def clean_ingredient(value):
 
 def clean_comment(value):
     text = value or ""
-    # Some UTF-8 comments were exported as Latin-1, leaving C1 control characters.
-    if re.search(r"[\u0080-\u009f]", text):
+    # UTF-8 read as Latin-1 can leave control characters or pairs such as "Ã¼".
+    if re.search(r"[\u0080-\u009f]|[ÃÂ][\u0080-\u00bf]", text):
         try:
             text = text.encode("latin-1").decode("utf-8")
         except UnicodeError:

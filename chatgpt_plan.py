@@ -14,7 +14,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 AUTH = "https://auth.openai.com"
@@ -41,6 +41,10 @@ def token_request(**fields):
     except HTTPError as exc:
         with exc:
             raise ValueError(f"ChatGPT token exchange failed (HTTP {exc.code}). Resume and sign in again.") from exc
+    except URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise TimeoutError("ChatGPT token request timed out") from exc
+        raise
 
 
 def verify_identity(id_token, client, nonce=None):

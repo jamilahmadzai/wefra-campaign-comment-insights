@@ -3,6 +3,7 @@
 import argparse
 import csv
 import sqlite3
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ FIELDS = {
     "comments": ("comment_id", "post_id", "author_handle", "created_at", "edited_at", "comment_text", "likes"),
 }
 PARENTS = {"campaigns": "products", "posts": "campaigns", "comments": "posts"}
+COUNTER_FIELDS = {"posts": {"impressions", "likes"}, "comments": {"likes"}}
 
 
 def latest_version(table, versions):
@@ -53,12 +55,14 @@ def save_row(db, table, row):
         return "inserted"
 
     saved = dict(zip(row, result))
-    if saved == row:
+    changes = {name: value for name, value in row.items() if saved[name] != value}
+    if not changes:
         return "unchanged"
-    if latest_version(table, [saved, row]) is saved:
+    # Engagement can change between deliveries without a new text-edit timestamp.
+    counters_only = changes.keys() <= COUNTER_FIELDS.get(table, set())
+    if not counters_only and latest_version(table, [saved, row]) is saved:
         return "older"
     # Write only changed source fields. SQLite clears the AI labels only for a text change.
-    changes = {name: value for name, value in row.items() if saved[name] != value}
     assignments = ", ".join(f"{name} = ?" for name in changes)
     db.execute(f"UPDATE {table} SET {assignments} WHERE {key} = ?", (*changes.values(), row[key]))
     return "updated"
@@ -109,6 +113,8 @@ def load_delivery(folder, database):
     initialize_database(database)
     with open_database(database) as db:
         db.execute("BEGIN IMMEDIATE")
+        # Older imports kept delivery 2's YT abbreviation, even if the post is never resent.
+        db.execute("UPDATE posts SET platform = 'YouTube' WHERE platform = 'YT' COLLATE NOCASE")
         report = {}
         for table in FIELDS:
             parent = PARENTS.get(table)
@@ -139,10 +145,14 @@ if __name__ == "__main__":
     for table, counts in report.items():
         print(f"{table:<10} {counts['csv_rows']:>8} {counts['extra_rows']:>11} {counts['inserted']:>9}"
               f" {counts['updated']:>8} {counts['unchanged']:>10} {counts['older']:>6}")
+    reactions_failed = False
     try:
         for message in enrich_reactions(args.database, refresh=args.refresh_openfda):
             print(message)
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except ValueError as exc:
+        reactions_failed = True
+        print(f"Reaction enrichment failed: {exc}. Continuing with comment classification.", file=sys.stderr)
+    except (OSError, sqlite3.Error) as exc:
         parser.exit(1, f"CSV import complete. Reaction enrichment failed: {exc}\n")
     try:
         print(f"Classification: {classify_pending(args.database)}")
@@ -154,3 +164,5 @@ if __name__ == "__main__":
     except (OSError, ValueError, csv.Error, sqlite3.Error) as exc:
         parser.exit(1, f"CSV export failed: {exc}\n")
     print(f"Exported {exported} comments to {destination}")
+    if reactions_failed:
+        parser.exit(1, "Classifications exported. Rerun the same command to retry openFDA.\n")

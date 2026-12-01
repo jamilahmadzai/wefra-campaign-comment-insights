@@ -7,17 +7,17 @@ The Python pipeline cleans campaign data and stores it in SQLite. Its prompt ask
 Use Python 3.10+ with SQLite 3.37+, internet access and a ChatGPT account that can authorize plan usage. Copy `data/` from WEFRA’s ZIP into the repository root and run these commands there.
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python main.py data/delivery_1
-python main.py data/delivery_2
+python3 -m venv .venv &&
+. .venv/bin/activate &&
+python -m pip install -r requirements.txt &&
+python main.py data/delivery_1 &&
+python main.py data/delivery_2 &&
 python main.py data/delivery_2
 ```
 
 The first delivery creates `campaign.sqlite3`. When prompted, choose **Continue with ChatGPT** and authorize plan usage. If the browser doesn’t open, follow the terminal link. Tokens stay in memory.
 
-If interrupted, rerun the same command against the same database to resume. Each completed delivery writes `output/classified_comments.csv`. Repeating delivery 2 skips sign-in, makes zero model calls and produces an identical CSV. [Run log](output/run_log.md) · [Final CSV](output/classified_comments.csv)
+Each completed delivery writes `output/classified_comments.csv`. If openFDA is unavailable, the pipeline still classifies and exports the comments, then reports the failed lookup. Rerun the same command to retry unfinished work. Repeating delivery 2 skips sign-in, makes zero model calls and produces an identical CSV. [Run log](output/run_log.md) · [Final CSV](output/classified_comments.csv)
 
 Run `python dashboard.py` and open the URL it prints. If port 8000 is busy, `python dashboard.py --port 0` selects an available port.
 
@@ -37,9 +37,9 @@ Solid lines are foreign keys. The dotted line joins on `active_ingredient`. Each
 
 ## Cleaning decisions
 
-- **Duplicates and edits.** Keep one row per ID. For competing versions of a comment, use the latest `edited_at`. Reject conflicts if their order is ambiguous. Reclassify text edits and keep labels for likes-only edits. Delivery 2 added 434 comments, edited 30 and repeated 39 unchanged.
+- **Duplicates and edits.** Keep one row per ID and use the latest `edited_at` for conflicting comment text. Reclassify text edits. When only likes or impressions change, use the counts from the last delivery processed and keep the labels. Reject competing rows within a file if their order is ambiguous. Delivery 2 added 434 comments, edited 30 and repeated 39 unchanged.
 - **Text.** Trim outer whitespace, decode HTML entities and repair reversible encoding errors to preserve wording and emoji. The 20 blank comments keep their IDs and empty classification fields because there is no text to assess.
-- **Names.** Normalize platform aliases (`IG` → `Instagram`) for grouping. Strip ingredient strengths but keep salt names to match the correct substance.
+- **Names.** Normalize platform aliases (`IG` → `Instagram`, `YT` → `YouTube`) for grouping. Strip ingredient strengths but keep salt names to match the correct substance.
 - **Numbers and dates.** Parse German thousands separators and store budgets in integer cents for exact amounts. Missing impressions stay unknown. Use ISO dates and UTC for timestamps with known offsets. Keep local times when the timezone is unknown.
 
 **Missing posts.** We retain all 29 affected comments so possible side effects remain reviewable. The supplied ID goes in `unresolved_post_id`, leaving `post_id` empty. When the post arrives, the loader restores the link and preserves any classification. The same rule handles the campaign with a missing product.

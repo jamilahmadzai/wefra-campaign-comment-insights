@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from database import open_database
+from database import SQLITE_MAX_INTEGER, open_database
 
 
 ENDPOINT = "https://api.fda.gov/drug/event.json"
@@ -50,7 +50,8 @@ def fetch_reactions(ingredient):
         if not isinstance(row, dict):
             raise ValueError("invalid reaction row")
         term, count = row.get("term"), row.get("count")
-        if not isinstance(term, str) or not term.strip() or type(count) is not int or count < 0:
+        if (not isinstance(term, str) or not term.strip()
+                or type(count) is not int or not 0 <= count <= SQLITE_MAX_INTEGER):
             raise ValueError("invalid reaction term or report count")
         term = term.strip()
         if term.casefold() in seen:

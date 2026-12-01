@@ -6,6 +6,9 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 
+SQLITE_MAX_INTEGER = 2**63 - 1
+
+
 @contextmanager
 def open_database(path):
     """Enable foreign keys, commit or roll back pending work, and close the connection."""

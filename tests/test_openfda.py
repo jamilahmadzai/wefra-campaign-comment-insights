@@ -59,7 +59,8 @@ class OpenFDATest(unittest.TestCase):
                            [("diphenhydramine hcl",), ("hydrocortisone",)])
         before = self.saved()
         for error in (not_found("Unknown route"), HTTPError("url", 503, "Unavailable", {}, io.BytesIO()),
-                      response({"results": [{"term": "BROKEN", "count": -1}]})):
+                      response({"results": [{"term": "BROKEN", "count": -1}]}),
+                      response({"results": [{"term": "BROKEN", "count": 2**63}]})):
             with self.subTest(error=type(error).__name__):
                 request.side_effect = [response({"results": [{"term": "NEW TERM", "count": 9}]}), error]
                 with self.assertRaisesRegex(ValueError, "hydrocortisone: openFDA request failed"):

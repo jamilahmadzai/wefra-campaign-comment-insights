@@ -7,10 +7,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import URLError
 
 from chatgpt_plan import PLAN_SCOPE, PlanSession
 from classification import MAX_REASON_LENGTH, classify_pending, parse_classification
@@ -141,12 +142,43 @@ class ClassificationTest(unittest.TestCase):
         refreshed = {"access_token": "fixture", "token_type": "Bearer", "expires_in": 300}
         load_delivery(self.delivery("first", {"comment_id": "a", "comment_text": "It helped."}), self.db)
         request.return_value = model_response(POSITIVE)
-        with patch("chatgpt_plan.token_request", side_effect=[TimeoutError(), refreshed]) as refresh, \
+        response = io.BytesIO(json.dumps(refreshed).encode())
+        with patch("chatgpt_plan.urlopen", side_effect=[URLError(TimeoutError()), response]) as refresh, \
                 patch("classification.time.sleep") as sleep:
             run = classify_pending(self.db)
         self.assertEqual(refresh.call_count, 2)
         sleep.assert_called_once_with(2)
         self.assertEqual((run.saved, run.llm_calls), (1, 1))
+        request.assert_called_once()
+
+    def test_openfda_outage_still_exports_flags_and_retry_only_fetches_reactions(self):
+        login, request = self.mock_chatgpt()
+        request.return_value = model_response(FLAGGED)
+        folder = self.delivery("first", {"comment_id": "c1", "comment_text": "My skin itches after use."})
+        with (folder / "products.csv").open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fieldnames=FIELDS["products"])
+            writer.writeheader()
+            writer.writerow({"product_id": "p1", "active_ingredient": "hydrocortisone"})
+        command = [str(ROOT / "main.py"), str(folder), "--database", str(self.db)]
+        recovered = io.BytesIO(b'{"results":[{"term":"TEST TERM","count":2}]}')
+        with patch("openfda.urlopen", side_effect=[URLError("unavailable"), recovered]) as fda, \
+                patch.object(sys, "argv", command), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as stopped:
+                runpy.run_path(command[0], run_name="__main__")
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn("openFDA", errors.getvalue())
+            output = self.db.parent / "output" / "classified_comments.csv"
+            with output.open(encoding="utf-8", newline="") as file:
+                row, = csv.DictReader(file)
+            self.assertEqual((row["comment_id"], row["side_effect_flag"], row["reason"]), ("c1", "true", FLAGGED["reason"]))
+            before_retry = output.read_bytes()
+            runpy.run_path(command[0], run_name="__main__")
+        self.assertEqual(output.read_bytes(), before_retry)
+        self.assertEqual(fda.call_count, 2)
+        with open_database(self.db) as db:
+            self.assertEqual(db.execute("SELECT reaction, report_count FROM ingredient_reactions").fetchall(),
+                             [("TEST TERM", 2)])
+        login.assert_called_once()
         request.assert_called_once()
 
     def test_delivery_edit_and_replay_through_default_cli(self):
@@ -182,7 +214,7 @@ class ClassificationTest(unittest.TestCase):
             "delivery_2", same,
             dict(edit, comment_text="Es hilft, aber seit der zweiten Tablette zittern meine Hände. Das macht mir Sorgen.",
                  edited_at="2026-01-02 12:00:00"),
-            dict(likes, likes="3", edited_at="2026-01-02 12:00:00"),
+            dict(likes, likes="3"),
             {"comment_id": "new", "post_id": "missing", "comment_text": "My daughter got a rash after using it."},
         )
 

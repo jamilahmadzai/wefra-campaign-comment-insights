@@ -20,5 +20,5 @@ Return only a JSON object with exactly four keys:
 - "topic": one of the six topic labels above.
 - "sentiment": one of the three sentiment labels above.
 - "side_effect_flag": the JSON boolean true when the topic is side_effect, otherwise false.
-- "reason": one short sentence in English. For a flag, say whether the commenter reports, suspects, or asks about a reaction and quote the words that show it in the original language. Let the quotation describe the experience and its timing. Do not add a medical label, a more precise onset or a claim of causation.
+- "reason": one short sentence in English, at most 300 characters including any quotation. For a flag, say whether the commenter reports, suspects, or asks about a reaction and quote the words that show it in the original language. Let the quotation describe the experience and its timing. Do not add a medical label, a more precise onset or a claim of causation.
 For an unflagged comment, briefly explain why its topic fits.
