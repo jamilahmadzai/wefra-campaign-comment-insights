@@ -21,6 +21,8 @@ If a request fails, rerun the same delivery command with the same database. It r
 
 Run `python dashboard.py` and open the local dashboard. It shows sentiment per campaign, product flag counts alongside openFDA reactions, and a **Needs human review** list with each flagged comment, its reason and available post, campaign and product details. [Open dashboard](http://127.0.0.1:8000/)
 
+Screenshots from the final database show all three views. [Campaign sentiment](output/screenshots/campaign-sentiment.png) · [Product side effects and openFDA reactions](output/screenshots/product-side-effects.png) · [Needs human review](output/screenshots/needs-human-review.png)
+
 ## Database
 
 ```mermaid
