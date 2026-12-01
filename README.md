@@ -1,10 +1,10 @@
 # Campaign Comment Insights
 
-The pipeline uses ChatGPT to classify campaign comments, saves the results in SQLite and flags possible side effects for human review. [Classification prompt](prompts/classify_comment.txt)
+The Python pipeline cleans campaign data and stores it in SQLite. Its prompt asks ChatGPT to flag possible side effects for human review, even when the commenter is unsure. [Classification prompt](prompts/classify_comment.txt)
 
 ## Set up and run
 
-Use Python 3.10+ with SQLite 3.37+ and a ChatGPT account that can authorize plan usage. Place the supplied `data/delivery_1/` and `data/delivery_2/` in the repository. Run these commands from the repository root.
+Use Python 3.10+ with SQLite 3.37+, internet access and a ChatGPT account that can authorize plan usage. Copy `data/` from WEFRA’s ZIP into the repository root and run these commands there.
 
 ```sh
 python3 -m venv .venv
@@ -15,13 +15,13 @@ python main.py data/delivery_2
 python main.py data/delivery_2
 ```
 
-The first command that processes a delivery creates `campaign.sqlite3`. Fetching openFDA reactions and classifying comments require internet access. When a delivery has pending comments, choose **Continue with ChatGPT** in your browser and authorize plan usage. Tokens stay in memory for that run. Replaying a completed delivery skips sign-in.
+The first delivery creates `campaign.sqlite3`. When prompted, choose **Continue with ChatGPT** and authorize plan usage. If the browser doesn’t open, follow the terminal link. Tokens stay in memory.
 
-If a request fails, rerun the same delivery command with the same database. It resumes at the first unsaved comment. Each completed run writes `output/classified_comments.csv` beside the database, with one row per comment ordered by ID. [Verified delivery run](output/run_log.md) · [Final CSV](output/classified_comments.csv)
+If interrupted, rerun the same command against the same database to resume. Each completed delivery writes `output/classified_comments.csv`. Repeating delivery 2 skips sign-in, makes zero model calls and produces an identical CSV. [Run log](output/run_log.md) · [Final CSV](output/classified_comments.csv)
 
-Run `python dashboard.py` and open the local dashboard. It shows sentiment per campaign, product flag counts alongside openFDA reactions, and a **Needs human review** list with each flagged comment, its reason and available post, campaign and product details. [Open dashboard](http://127.0.0.1:8000/)
+Run `python dashboard.py` and open the URL it prints. If port 8000 is busy, `python dashboard.py --port 0` selects an available port.
 
-Screenshots from the final database show all three views. [Campaign sentiment](output/screenshots/campaign-sentiment.png) · [Product side effects and openFDA reactions](output/screenshots/product-side-effects.png) · [Needs human review](output/screenshots/needs-human-review.png)
+The review queue shows each flag with its reason and available post, campaign and product details. Screenshots from the final database cover all three views. [Campaign sentiment](output/screenshots/campaign-sentiment.png) · [Product side effects and openFDA reactions](output/screenshots/product-side-effects.png) · [Needs human review](output/screenshots/needs-human-review.png)
 
 ## Database
 
@@ -33,12 +33,12 @@ erDiagram
     POSTS |o--o{ COMMENTS : receives
 ```
 
-Solid lines are foreign keys. The dotted line matches products to reactions by ingredient. Comments hold the topic, sentiment, review flag and reason. [Schema](schema.sql)
+Solid lines are foreign keys. The dotted line joins on `active_ingredient`. Each comment stores its topic, sentiment, flag and reason. [Schema](schema.sql)
 
 ## Cleaning decisions
 
-- **Duplicates and edits.** Keep one row per ID. The latest `edited_at` wins regardless of row order. Ambiguous conflicts stop the import. Text edits trigger reclassification, while likes-only edits preserve labels. Delivery 2 added 434 comments, edited 30 and repeated 39 unchanged (3,464 total).
-- **Text.** Trim outer whitespace, decode HTML entities and repair reversible encoding errors to preserve wording and emoji. The 20 blank comments keep their IDs in SQLite and the CSV, with all four classification fields empty.
+- **Duplicates and edits.** Keep one row per ID. For competing versions of a comment, use the latest `edited_at`. Reject conflicts if their order is ambiguous. Reclassify text edits and keep labels for likes-only edits. Delivery 2 added 434 comments, edited 30 and repeated 39 unchanged.
+- **Text.** Trim outer whitespace, decode HTML entities and repair reversible encoding errors to preserve wording and emoji. The 20 blank comments keep their IDs and empty classification fields because there is no text to assess.
 - **Names.** Normalize platform aliases (`IG` → `Instagram`) for grouping. Strip ingredient strengths but keep salt names to match the correct substance.
 - **Numbers and dates.** Parse German thousands separators and store budgets in integer cents for exact amounts. Missing impressions stay unknown. Use ISO dates and UTC for timestamps with known offsets. Keep local times when the timezone is unknown.
 
@@ -46,11 +46,11 @@ Solid lines are foreign keys. The dotted line matches products to reactions by i
 
 ## Reported reactions by active ingredient
 
-On 30 November 2026, the top 10 reaction terms and their counts matched openFDA for all three ingredients. These counts measure reports mentioning both substance and reaction. They cannot establish causation. Refresh with `--refresh-openfda`. [Hydrocortisone query](https://api.fda.gov/drug/event.json?search=patient.drug.openfda.substance_name.exact%3A%22HYDROCORTISONE%22&count=patient.reaction.reactionmeddrapt.exact&limit=10)
+The pipeline stores up to ten of the most-reported reactions per ingredient. Counts measure how often reports mention both the substance and reaction. Establishing causation requires separate evidence. Add `--refresh-openfda` to a delivery command to update them. [Hydrocortisone query](https://api.fda.gov/drug/event.json?search=patient.drug.openfda.substance_name.exact%3A%22HYDROCORTISONE%22&count=patient.reaction.reactionmeddrapt.exact&limit=10)
 
 ## Verify classification
 
-With the virtual environment active, run `python -m unittest discover -s tests -v` for the offline suite. It checks new comments, text edits, likes-only edits and a replay with zero model calls. To try the prompt on eight German and English examples using your ChatGPT plan, run `python tests/check_classification_prompt.py`.
+Run `python -m unittest discover -s tests -v` in the active environment for offline checks on imports, edits and replay. To test the prompt live on eight German and English examples, run `python tests/check_classification_prompt.py` with your ChatGPT plan.
 
 ## With more time
 
