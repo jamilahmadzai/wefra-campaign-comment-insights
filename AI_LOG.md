@@ -1,33 +1,29 @@
 # AI log
 
-I used Codex to inspect the CSVs and draft the SQLite schema, the Python initializer, and the README. During review, I checked the proposed relationships against the brief and used temporary records to exercise them.
+I used **Codex** to inspect the CSVs, help write the pipeline and dashboard, draft the documentation and run the checks below.
 
-I started with Gemini 3.1 Flash-Lite. Its daily request quota stopped the first delivery after 483 saved classifications, so I switched to ChatGPT (`gpt-6.2-sol`). I ran both deliveries from an empty database, including those same 483 comments. [Full run and comparison](output/run_log.md)
+I first tested the prompt with **Gemini 3.1 Flash-Lite**. Its daily quota stopped delivery 1 after 483 saved classifications. I chose **ChatGPT** (`gpt-6.2-sol`) as the only classifier for the submission and had it classify both deliveries from scratch, including those first 483 comments. [Full run and model comparison](output/run_log.md)
 
-Codex also built the campaign and product dashboard views. A keyboard test showed that “Skip to report” scrolled the page but left focus on the document body. The browser’s accessibility tree also gave all three reaction controls the name “7 more reactions.” We made the report focusable and included the product name and ID in each control’s accessible label. A repeat check confirmed both changes.
+## 1. I simplified the schema from seven tables to five
 
-## Simplifying the first schema
+Codex proposed separate `ingredients` and `classifications` tables. When I followed one product and one comment through the diagram, I saw that the product already named its ingredient and the brief asked for one current decision per comment. I removed those two tables. Products share openFDA reactions by ingredient name, and each comment stores its own classification.
 
-Codex initially proposed seven tables. When I compared the diagram with WEFRA’s brief, I noticed that each product already had an active ingredient and each comment needed only one current classification. I removed the two separate tables (`ingredients` and `classifications`), kept the ingredient name on the product, and stored the AI labels and reason directly on the comment. That left five tables in total, one for each of the four CSV exports and one for openFDA reaction counts.
+**How we checked it.** Two sample products with the same ingredient both matched one stored reaction row. On a classified comment, changing the likes preserved all four classification fields. Editing the text cleared them so the new wording could be classified. [Schema change](https://github.com/jamilahmadzai/wefra-campaign-comment-insights/commit/66aca88594cd65b4e00081b390f17b8d5021ae03)
 
-To check the change, we gave two sample products the same ingredient and verified that both matched the same reaction row. We also changed a classified comment’s text and confirmed that its old labels cleared. An edit to its like count kept the labels.
+## 2. An unchanged comment had to keep its flag when its post arrived
 
-## An unchanged comment could look like a conflict
+I wanted to keep comments with missing posts because a reviewer might still need to see a possible side effect. A two-delivery test exposed a bug in Codex’s loader. We loaded comment `C42` before its post, `P42`, and gave it a test flag. When the second delivery supplied both `P42` and the identical comment, the loader rejected the comment as conflicting. We corrected the import order so the loader restores post links before comparing comments.
 
-The first loader Codex wrote compared an incoming comment with its stored row. A two-step test exposed a false conflict. The first export contained a comment whose post was missing. The second supplied that post and repeated the exact same comment. The loader saw the newly available post ID and rejected the row because the saved comment still had an unresolved link.
+**How we checked it.** The regression test sends `P42` both alone and with the repeated comment. Replaying either delivery leaves exactly one `C42`. Its flag and reason stay the same, and the reviewer can now see its post, campaign and product. [Missing-post test](tests/test_missing_posts.py)
 
-We moved link resolution to just after the posts import. The [missing-post test](tests/test_missing_posts.py) now checks both versions of the second export, with and without the repeated comment. In both cases the flagged comment stays visible and picks up its post, campaign and product. Replaying the export keeps one comment with its original text and labels.
+## 3. Gemini added a detail the commenter never gave
 
-## The test for a post arriving alone still wrote a comments file
+For the prompt review, I wanted to see which examples were flagged and why. All eight German and English examples passed the label checks. Comparing the reasons with the original comments exposed a timing error. Gemini correctly flagged burning skin, but its reason said “immediately after applying the product.” The commenter wrote “seit dem Einreiben” (“since applying it”), leaving the exact onset open. We changed the prompt to require a short quotation in the original language and to preserve the commenter’s timing.
 
-During the commit review, we ran the test helper with only a post and listed the files it created. Codex’s helper wrote four CSVs, including a header-only `comments.csv`. The test passed, but it had never exercised a delivery containing just `posts.csv`.
+**How we checked it.** On the repeat Gemini run, the reason quoted “seit dem Einreiben brennt meine Haut” and dropped “immediately.” The same four examples were correctly flagged, and the four controls stayed unflagged. [Classification prompt](prompts/classify_comment.txt) · [Recorded Gemini check](https://github.com/jamilahmadzai/wefra-campaign-comment-insights/blob/1588c6dc15bca20f973de9f9b28ebba2f9bce26f/AI_LOG.md#a-correct-flag-came-with-an-unsupported-detail)
 
-We changed the helper to write only the supplied tables. The test now checks whether `comments.csv` exists in each scenario. With only `posts.csv` present, the stored comment still picks up its post, campaign and product. Running the same delivery again preserves its flag and keeps one copy of the comment.
+## 4. I asked for clearer product cards and smoother transitions
 
-## A correct flag came with an unsupported detail
+When I reviewed the dashboard, I asked Codex for clearer cards and smoother transitions when switching tabs or opening a reaction list. Each product card now shows its flagged-comment count beside its openFDA reactions. The underline moves to the selected tab, and the reaction list expands and collapses smoothly.
 
-Codex drafted the classification prompt and eight German and English test comments. Gemini 3.1 Flash-Lite classified them from the prompt and comment alone. In the first run, all eight decisions matched the expected labels. Reading the reasons against the comments exposed a separate issue. Gemini said the skin burned “immediately after applying the product.” The German comment said “seit dem Einreiben” (since applying it), which leaves the precise onset open.
-
-We revised the [prompt](prompts/classify_comment.txt) to ask for a short quotation from any flagged comment and to use only the timing and consequences the commenter described. On the repeat run, the explanation quoted “seit dem Einreiben brennt meine Haut” and omitted the invented timing. All four expected flags and all four controls still matched.
-
-In a second check, a German commenter said they stared at the ceiling at night instead of sleeping. Gemini correctly flagged the comment but called the experience “insomnia.” Asking for everyday language still produced that term. We asked it to say whether the commenter reported, suspected or asked about a reaction and to quote what happened. An intermediate edit also led the model to label relief accompanied by a denial of side effects as `other`, so we clarified that relief belongs to `effect`. The final wording passed the original eight cases and matched the expected topic and flag on six new ones. The explanation for lying awake used the commenter’s own description and omitted the medical label.
+**How we checked it.** In the browser’s accessibility tree, all three expand controls had the same name, “7 more reactions.” We added the product name and ID to each label so a screen reader can identify the card. We checked that each list opened and closed from the keyboard and that enabling reduced motion switched off the animations. [Product dashboard screenshot](output/screenshots/product-side-effects.png) · [Dashboard styles](templates/dashboard.css)
