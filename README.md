@@ -52,6 +52,8 @@ The pipeline stores up to ten of the most-reported reactions per ingredient. Cou
 
 Run `python -m unittest discover -s tests -v` in the active environment for offline checks on imports, edits and replay. To test the prompt live on eight German and English examples, run `python tests/check_classification_prompt.py` with your ChatGPT plan.
 
+On WEFRA’s 20 labelled comments, ChatGPT matched all side-effect flags and topics. Two sentiment labels differed. [Bonus A results and disagreements](output/labelled_sample_evaluation.md)
+
 ## With more time
 
-I would check the labelled sample for missed side effects before revising the prompt, and record the prompt and model version for each decision so reviewers can trace older flags. [AI development log](AI_LOG.md)
+I would test more comments that combine praise with a possible reaction, and record the prompt and model version for each decision so reviewers can trace older flags. [AI development log](AI_LOG.md)
